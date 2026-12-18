@@ -1,62 +1,90 @@
-# Public repo: builds guDyHotkeys on a free Windows runner and publishes
-# guDyHotkeys-Setup.exe as a GitHub Release (public repos get free minutes).
+# Builds guDyHotkeys from the private repo guDy1/guDyHotkeys on a free
+# Windows runner and publishes guDyHotkeys-Setup.exe as a GitHub Release.
+#
+# Needs one secret here: SOURCE_TOKEN = fine-grained token with read-only
+# Contents access to guDy1/guDyHotkeys.
+#
+# Runs when you press "Run workflow" (Actions tab), and every 6 hours.
+# The scheduled run only builds when the version in the source
+# (gudyhotkeys/__init__.py) has no release yet.
 name: Build
 on:
-  repository_dispatch:
-    types: [build]
   workflow_dispatch:
     inputs:
       ref:
-        description: "Tag or branch of guDy1/guDyHotkeys to build"
+        description: "Branch or tag of guDy1/guDyHotkeys to build"
         default: "main"
+      force:
+        description: "Rebuild even if this version is already released"
+        type: boolean
+        default: false
+  schedule:
+    - cron: "17 */6 * * *"
 permissions:
   contents: write
 jobs:
   build:
     runs-on: windows-latest
     steps:
-      - name: Get the source (private repo)
+      - name: Get the source (private repo, read-only token)
         uses: actions/checkout@v4
         with:
           repository: guDy1/guDyHotkeys
-          ref: ${{ github.event.client_payload.ref || inputs.ref || 'main' }}
+          ref: ${{ inputs.ref || 'main' }}
           token: ${{ secrets.SOURCE_TOKEN }}
+      - name: Read version and check if it is already released
+        id: ver
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FORCE: ${{ inputs.force || false }}
+        run: |
+          v=$(python -c "import gudyhotkeys; print(gudyhotkeys.__version__)")
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          if gh release view "v$v" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 && [ "$FORCE" != "true" ]; then
+            echo "v$v is already released, nothing to do."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Building v$v"
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
       - uses: actions/setup-python@v5
+        if: steps.ver.outputs.skip == 'false'
         with: {python-version: "3.12"}
       - name: Install
+        if: steps.ver.outputs.skip == 'false'
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt pyinstaller pytest
       - name: Unit tests
+        if: steps.ver.outputs.skip == 'false'
         run: python -m pytest -q tests
-      - name: Read version
-        id: ver
-        shell: bash
-        run: |
-          v=$(python -c "import gudyhotkeys; print(gudyhotkeys.__version__)")
-          echo "version=$v" >> "$GITHUB_OUTPUT"
       - name: Build exe
+        if: steps.ver.outputs.skip == 'false'
         run: pyinstaller --noconfirm --windowed --name guDyHotkeys --icon packaging/app.ico launcher.py
       - name: Smoke test (start the exe, check window and hotkey hooks come up)
+        if: steps.ver.outputs.skip == 'false'
         shell: pwsh
         run: |
           $p = Start-Process dist\guDyHotkeys\guDyHotkeys.exe -ArgumentList "--smoke-test" -PassThru -Wait
           Get-Content "$env:APPDATA\guDyHotkeys\gudyhotkeys.log" -ErrorAction SilentlyContinue
           if ($p.ExitCode -ne 0) { throw "smoke test failed with exit code $($p.ExitCode)" }
       - name: Build installer
+        if: steps.ver.outputs.skip == 'false'
         shell: pwsh
         run: |
           choco install nsis -y --no-progress
           & "C:\Program Files (x86)\NSIS\makensis.exe" /DVERSION=${{ steps.ver.outputs.version }} `
             /DSRC=..\dist\guDyHotkeys /DOUT=..\guDyHotkeys-Setup.exe packaging\installer.nsi
+          if ($LASTEXITCODE -ne 0) { throw "makensis failed" }
       - name: Publish release
+        if: steps.ver.outputs.skip == 'false'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ steps.ver.outputs.version }}
           name: guDyHotkeys ${{ steps.ver.outputs.version }}
           files: guDyHotkeys-Setup.exe
           make_latest: true
-          generate_release_notes: false
           body: |
             Download **guDyHotkeys-Setup.exe** below and run it.
             Already installed? Use **Check for updates** in the app.
