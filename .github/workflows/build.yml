@@ -1,0 +1,62 @@
+# Public repo: builds guDyHotkeys on a free Windows runner and publishes
+# guDyHotkeys-Setup.exe as a GitHub Release (public repos get free minutes).
+name: Build
+on:
+  repository_dispatch:
+    types: [build]
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Tag or branch of guDy1/guDyHotkeys to build"
+        default: "main"
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Get the source (private repo)
+        uses: actions/checkout@v4
+        with:
+          repository: guDy1/guDyHotkeys
+          ref: ${{ github.event.client_payload.ref || inputs.ref || 'main' }}
+          token: ${{ secrets.SOURCE_TOKEN }}
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12"}
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pyinstaller pytest
+      - name: Unit tests
+        run: python -m pytest -q tests
+      - name: Read version
+        id: ver
+        shell: bash
+        run: |
+          v=$(python -c "import gudyhotkeys; print(gudyhotkeys.__version__)")
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+      - name: Build exe
+        run: pyinstaller --noconfirm --windowed --name guDyHotkeys --icon packaging/app.ico launcher.py
+      - name: Smoke test (start the exe, check window and hotkey hooks come up)
+        shell: pwsh
+        run: |
+          $p = Start-Process dist\guDyHotkeys\guDyHotkeys.exe -ArgumentList "--smoke-test" -PassThru -Wait
+          Get-Content "$env:APPDATA\guDyHotkeys\gudyhotkeys.log" -ErrorAction SilentlyContinue
+          if ($p.ExitCode -ne 0) { throw "smoke test failed with exit code $($p.ExitCode)" }
+      - name: Build installer
+        shell: pwsh
+        run: |
+          choco install nsis -y --no-progress
+          & "C:\Program Files (x86)\NSIS\makensis.exe" /DVERSION=${{ steps.ver.outputs.version }} `
+            /DSRC=..\dist\guDyHotkeys /DOUT=..\guDyHotkeys-Setup.exe packaging\installer.nsi
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.ver.outputs.version }}
+          name: guDyHotkeys ${{ steps.ver.outputs.version }}
+          files: guDyHotkeys-Setup.exe
+          make_latest: true
+          generate_release_notes: false
+          body: |
+            Download **guDyHotkeys-Setup.exe** below and run it.
+            Already installed? Use **Check for updates** in the app.
