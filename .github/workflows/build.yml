@@ -41,6 +41,8 @@ jobs:
         run: |
           v=$(python -c "import gudyhotkeys; print(gudyhotkeys.__version__)")
           echo "version=$v" >> "$GITHUB_OUTPUT"
+          # release text = this version's changelog (the in-app update popup shows it)
+          PYTHONIOENCODING=utf-8 python -c "import sys; from gudyhotkeys.changelog import notes_for; print(notes_for(sys.argv[1]) or 'Improvements and fixes.')" "$v" > release-notes.md
           if gh release view "v$v" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 && [ "$FORCE" != "true" ]; then
             echo "v$v is already released, nothing to do."
             echo "skip=true" >> "$GITHUB_OUTPUT"
@@ -85,6 +87,4 @@ jobs:
           name: guDyHotkeys ${{ steps.ver.outputs.version }}
           files: guDyHotkeys-Setup.exe
           make_latest: true
-          body: |
-            Download **guDyHotkeys-Setup.exe** below and run it.
-            Already installed? Use **Check for updates** in the app.
+          body_path: release-notes.md
