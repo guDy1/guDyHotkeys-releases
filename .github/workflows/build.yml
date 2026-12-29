@@ -60,7 +60,8 @@ jobs:
           pip install -r requirements.txt pyinstaller pytest
       - name: Unit tests
         if: steps.ver.outputs.skip == 'false'
-        run: python -m pytest -q tests
+        # this log is public: no tracebacks, they would show the source
+        run: python -m pytest -q --tb=no -rN tests
       - name: Build exe
         if: steps.ver.outputs.skip == 'false'
         run: pyinstaller --noconfirm --windowed --name guDyHotkeys --icon packaging/app.ico launcher.py

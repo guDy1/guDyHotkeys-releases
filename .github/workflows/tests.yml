@@ -1,0 +1,103 @@
+# Runs the unit tests of the private repo guDy1/guDyHotkeys here, where
+# Actions minutes are free.
+#
+# Every hour it tests each branch that has a new commit since the last run.
+# "Run workflow" (Actions tab) tests one branch or commit right away.
+#
+# This log is public: it shows only short commit ids, test counts and the names
+# of failing tests. Never print pytest output, tracebacks or branch names here.
+# For the details of a failure, run the tests on your computer.
+#
+# Uses the same read-only SOURCE_TOKEN secret as build.yml. Do not add a
+# pull_request trigger.
+name: Tests
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Branch or commit to test (empty = every branch with new commits)"
+        default: ""
+  schedule:
+    - cron: "37 * * * *"
+  push:
+    paths: [.github/workflows/tests.yml]
+permissions:
+  contents: read
+concurrency: tests
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Get the source (private repo, read-only token)
+        env:
+          TOKEN: ${{ secrets.SOURCE_TOKEN }}
+        run: |
+          auth=$(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)
+          echo "::add-mask::$auth"
+          # the token is only used for this fetch, it is not saved on disk
+          export GIT_CONFIG_COUNT=1
+          export GIT_CONFIG_KEY_0=http.https://github.com/.extraheader
+          export GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth"
+          git init -q src
+          git -C src fetch -q https://github.com/guDy1/guDyHotkeys '+refs/heads/*:refs/remotes/origin/*' 2>/dev/null \
+            || { echo "::error::Could not read the private repo. Has SOURCE_TOKEN expired?"; exit 1; }
+      - name: Remember which commits were tested
+        uses: actions/cache/restore@v4
+        with:
+          path: tested.txt
+          key: tested-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: tested-
+      - name: Pick the commits to test
+        env:
+          REF: ${{ inputs.ref }}
+        run: |
+          touch tested.txt todo.txt
+          cd src
+          if [ -n "$REF" ]; then
+            git rev-parse -q --verify "refs/remotes/origin/$REF^{commit}" > ../todo.txt \
+              || git rev-parse -q --verify "$REF^{commit}" > ../todo.txt \
+              || { echo "::error::Branch or commit not found."; exit 1; }
+          else
+            # main, plus branches not merged yet with a commit in the last 14 days
+            since=$(date -d '14 days ago' +%s)
+            { git rev-parse refs/remotes/origin/main
+              git for-each-ref --no-merged=refs/remotes/origin/main \
+                --format='%(committerdate:unix) %(objectname)' refs/remotes/origin |
+                awk -v s="$since" '$1 >= s {print $2}'
+            } | sort -u | grep -vxFf ../tested.txt > ../todo.txt || true
+          fi
+          echo "$(wc -l < ../todo.txt) commit(s) to test"
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12"}
+      - name: Unit tests
+        run: |
+          [ -s todo.txt ] || { echo "Nothing new."; exit 0; }
+          pip install -q pytest pillow
+          cat > report.py <<'PY'
+          import sys, xml.etree.ElementTree as ET
+          try:
+              cases = list(ET.parse(sys.argv[1]).iter("testcase"))
+          except Exception:
+              sys.exit("  the tests could not start")
+          bad = [c for c in cases if c.find("failure") is not None or c.find("error") is not None]
+          print(f"  {len(cases) - len(bad)} of {len(cases)} OK")
+          for name in sorted({c.get("name", "?").split("[")[0] for c in bad}):
+              print("  FAILED", name)
+          PY
+          failed=0
+          while read -r sha; do
+            echo "Commit ${sha:0:7}"
+            git -C src checkout -q -f --detach "$sha"
+            rm -f result.xml
+            (cd src && python -m pytest -q --junitxml=../result.xml tests) > /dev/null 2>&1 || failed=1
+            python report.py result.xml || failed=1
+            echo "$sha" >> tested.txt
+          done < todo.txt
+          [ "$failed" = 0 ] || { echo "::error::Tests failed, see the names above."; exit 1; }
+      - name: Save the list of tested commits
+        if: always() && hashFiles('todo.txt') != ''
+        uses: actions/cache/save@v4
+        with:
+          path: tested.txt
+          key: tested-${{ github.run_id }}-${{ github.run_attempt }}
