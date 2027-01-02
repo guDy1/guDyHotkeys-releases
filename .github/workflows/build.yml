@@ -41,6 +41,9 @@ jobs:
         run: |
           v=$(python -c "import gudyhotkeys; print(gudyhotkeys.__version__)")
           echo "version=$v" >> "$GITHUB_OUTPUT"
+          # the name people see, such as "1.0 beta"; the number stays in the tag for updates
+          name=$(python -c "import sys; from gudyhotkeys.changelog import name_of; print(name_of(sys.argv[1]))" "$v")
+          echo "name=$name" >> "$GITHUB_OUTPUT"
           # release text = this version's changelog (the in-app update popup shows it)
           PYTHONIOENCODING=utf-8 python -c "import sys; from gudyhotkeys.changelog import notes_for; print(notes_for(sys.argv[1]) or 'Improvements and fixes.')" "$v" > release-notes.md
           if gh release view "v$v" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 && [ "$FORCE" != "true" ]; then
@@ -78,6 +81,7 @@ jobs:
         run: |
           choco install nsis -y --no-progress
           & "C:\Program Files (x86)\NSIS\makensis.exe" /DVERSION=${{ steps.ver.outputs.version }} `
+            "/DVERSIONNAME=${{ steps.ver.outputs.name }}" `
             /DSRC=..\dist\guDyHotkeys /DOUT=..\guDyHotkeys-Setup.exe packaging\installer.nsi
           if ($LASTEXITCODE -ne 0) { throw "makensis failed" }
       - name: Publish release
@@ -85,7 +89,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ steps.ver.outputs.version }}
-          name: guDyHotkeys ${{ steps.ver.outputs.version }}
+          name: guDyHotkeys ${{ steps.ver.outputs.name }}
           files: guDyHotkeys-Setup.exe
           make_latest: true
           body_path: release-notes.md
